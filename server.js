@@ -152,9 +152,10 @@ app.post('/api/projects/:name/install', verifyToken, async (req, res) => {
   if (kind === 'node') {
     spawnJob(req, res, 'npm', ['install', '--no-audit', '--no-fund'], { cwd: dir, env: { ...process.env, NPM_CONFIG_CACHE: path.join(dir, '.npm') } });
   } else {
-    const reqs = path.join(dir, 'requirements.txt');
-    const has = fs.existsSync(reqs);
-    spawnJob(req, res, 'python3', has ? ['-m', 'pip', 'install', '--user', '-r', 'requirements.txt'] : ['-m', 'pip', 'install', '--user', '--quiet', 'requests'], { cwd: dir });
+    const cmd = 'test -d .venv || python3 -m venv .venv; ' +
+      '.venv/bin/pip install --quiet --upgrade pip; ' +
+      'if [ -f requirements.txt ]; then .venv/bin/pip install -r requirements.txt; else echo "no requirements.txt - venv ready"; fi';
+    spawnJob(req, res, 'bash', ['-lc', cmd], { cwd: dir });
   }
 });
 
@@ -165,7 +166,11 @@ app.post('/api/projects/:name/run', verifyToken, async (req, res) => {
   const meta = await fsp.readFile(path.join(dir, 'fh.json'), 'utf8').then(JSON.parse).catch(() => ({}));
   const entry = (req.body && req.body.entry) || meta.entry || (meta.kind === 'node' ? 'index.js' : 'main.py');
   if (meta.kind === 'node') spawnJob(req, res, 'node', [entry], { cwd: dir });
-  else spawnJob(req, res, 'python3', ['-u', entry], { cwd: dir });
+  else {
+    const venvPy = path.join(dir, '.venv', 'bin', 'python');
+    const py = fs.existsSync(venvPy) ? venvPy : 'python3';
+    spawnJob(req, res, py, ['-u', entry], { cwd: dir });
+  }
 });
 
 app.post('/api/projects/:name/stop', verifyToken, (req, res) => {
