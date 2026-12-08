@@ -10,6 +10,7 @@ const app = express();
 const PORT = process.env.PORT || 8080;
 const ROOT = process.env.DATA_DIR || path.join(os.tmpdir(), 'fh-data');
 const PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'xfxv-7e51b';
+const WEB_API_KEY = process.env.FIREBASE_WEB_API_KEY || 'AIzaSyDEX3Sh95HN3lYpZ4evKr0UIVkckatFXcE';
 const MAX_RUNNING = 3;
 const MAX_FILE = 2 * 1024 * 1024;
 
@@ -28,15 +29,19 @@ async function verifyToken(req, res, next) {
   const cached = tokenCache.get(token);
   if (cached && cached.exp > Date.now()) { req.uid = cached.uid; return next(); }
   try {
-    const r = await fetch('https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(token));
+    const r = await fetch('https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' + WEB_API_KEY, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken: token })
+    });
     if (!r.ok) return res.status(401).json({ error: 'invalid token' });
     const info = await r.json();
-    if (info.aud !== PROJECT_ID) return res.status(401).json({ error: 'wrong audience' });
-    const uid = info.user_id || info.sub;
+    const u = (info.users || [])[0];
+    if (!u || !u.localId) return res.status(401).json({ error: 'invalid token' });
     const exp = Date.now() + 10 * 60 * 1000;
-    tokenCache.set(token, { uid, exp });
-    req.uid = uid;
-    next();
+    tokenCache.set(token, { uid: u.localId, exp });
+    req.uid = u.localId;
+    return next();
   } catch (e) {
     res.status(401).json({ error: 'auth failed' });
   }
