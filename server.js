@@ -10,12 +10,13 @@ const app = express();
 const PORT = process.env.PORT || 8080;
 const ROOT = process.env.DATA_DIR || path.join(os.tmpdir(), 'fh-data');
 const PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'xfxv-7e51b';
-const WEB_API_KEY = process.env.FIREBASE_WEB_API_KEY || 'AIzaSyDEX3Sh95HN3lYpZ4evKr0UIVkckatFXcE';
+const WEB_API_KEY = process.env.FIREBASE_WEB_API_KEY || ''; // set in the Render dashboard, never in the repo
 const MAX_RUNNING = 3;
-const MAX_FILE = 2 * 1024 * 1024;
+const MAX_FILE = 20 * 1024 * 1024;   // 20 MB per file
+const MAX_PROJECT = 60 * 1024 * 1024; // 60 MB total after unzip
 
 app.use(cors({ origin: true }));
-app.use(express.json({ limit: '30mb' }));
+app.use(express.json({ limit: '80mb' }));
 
 fs.mkdirSync(ROOT, { recursive: true });
 
@@ -23,6 +24,7 @@ fs.mkdirSync(ROOT, { recursive: true });
 const tokenCache = new Map(); // token -> {uid, exp}
 
 async function verifyToken(req, res, next) {
+  if (!WEB_API_KEY) return res.status(500).json({ error: 'server misconfigured: FIREBASE_WEB_API_KEY is not set' });
   const h = req.headers.authorization || '';
   const token = h.startsWith('Bearer ') ? h.slice(7) : null;
   if (!token) return res.status(401).json({ error: 'missing token' });
@@ -106,16 +108,22 @@ app.post('/api/projects', verifyToken, async (req, res) => {
     const dir = projDir(req.uid, name);
     await fsp.rm(dir, { recursive: true, force: true });
     await fsp.mkdir(dir, { recursive: true });
+    let totalBytes = 0;
     for (const f of files) {
       const rel = String(f.path || '').replace(/^\/+/, '');
       if (!rel || rel.includes('..')) continue;
       const buf = Buffer.from(String(f.content || ''), 'base64');
-      if (buf.length > MAX_FILE) return res.status(413).json({ error: `file too large: ${rel}` });
+      if (buf.length > MAX_FILE) return res.status(413).json({ error: `الملف ${rel} أكبر من 20 ميجا` });
+      totalBytes += buf.length;
+      if (totalBytes > MAX_PROJECT) return res.status(413).json({ error: 'حجم المشروع أكبر من 60 ميجا' });
       const dest = path.join(dir, rel);
       await fsp.mkdir(path.dirname(dest), { recursive: true });
       await fsp.writeFile(dest, buf);
     }
-    const meta = { name: safe(name), kind: kind === 'node' ? 'node' : 'python', entry: entry || (kind === 'node' ? 'index.js' : 'main.py'), createdAt: Date.now() };
+    const KINDS = ['node', 'python', 'php', 'html', 'static'];
+    const k = KINDS.includes(kind) ? kind : 'python';
+    const defaultEntry = { node: 'index.js', python: 'main.py', php: 'index.php', html: 'index.html', static: 'index.html' }[k];
+    const meta = { name: safe(name), kind: k, entry: entry || defaultEntry, createdAt: Date.now() };
     await fsp.writeFile(path.join(dir, 'fh.json'), JSON.stringify(meta, null, 2));
     res.json({ ok: true, project: meta });
   } catch (e) { res.status(500).json({ error: e.message }); }
@@ -166,6 +174,14 @@ app.post('/api/projects/:name/run', verifyToken, async (req, res) => {
   if (!fs.existsSync(dir)) return res.status(404).json({ error: 'project not found' });
   const meta = await fsp.readFile(path.join(dir, 'fh.json'), 'utf8').then(JSON.parse).catch(() => ({}));
   const entry = (req.body && req.body.entry) || meta.entry || (meta.kind === 'node' ? 'index.js' : 'main.py');
+  if (meta.kind === 'html' || meta.kind === 'static') {
+    return res.status(400).json({ error: 'مشروع HTML بيتعرض في المتصفح من صفحة ملفاتي، مش بيتشغّل على السيرفر' });
+  }
+  if (meta.kind === 'php') {
+    const has = await fsp.access('/usr/bin/php').then(() => true).catch(() => false);
+    if (!has) return res.status(400).json({ error: 'تشغيل PHP مش متاح على السيرفر المجاني (مفيش php مثبت). الملف محفوظ ويمكن تنزيله.' });
+    return spawnJob(req, res, 'php', [entry], { cwd: dir });
+  }
   if (meta.kind === 'node') spawnJob(req, res, 'node', [entry], { cwd: dir });
   else {
     const venvPy = path.join(dir, '.venv', 'bin', 'python');
@@ -194,6 +210,11 @@ app.post('/api/stop-all', verifyToken, (req, res) => {
     if (k.startsWith(safe(req.uid) + '/') && v.child) { try { v.child.kill('SIGTERM'); } catch (_) {} n++; }
   }
   res.json({ ok: true, stopped: n });
+});
+
+app.get('/api/env', (req, res) => {
+  const has = c => { try { require('child_process').execSync('command -v ' + c, { stdio: 'ignore' }); return true; } catch (_) { return false; } };
+  res.json({ node: process.version, python: has('python3'), php: has('php'), npm: has('npm'), maxFileMB: 20, maxProjectMB: 60 });
 });
 
 app.listen(PORT, () => console.log('runtime listening on ' + PORT));
