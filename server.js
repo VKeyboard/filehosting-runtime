@@ -76,9 +76,9 @@ function projDir(uid, name) { return path.join(userDir(uid), safe(name)); }
 
 // Every write/read path must resolve inside its own project folder.
 function inside(base, target) {
-  const b = path.resolve(base) + path.sep;
+  const b = path.resolve(base);
   const t = path.resolve(target);
-  return t.startsWith(b);
+  return t === b || t.startsWith(b + path.sep);
 }
 
 async function ensurePrivateDir(dir) {
