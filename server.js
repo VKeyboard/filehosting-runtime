@@ -150,7 +150,8 @@ app.post('/api/projects/:name/install', verifyToken, async (req, res) => {
   const meta = await fsp.readFile(path.join(dir, 'fh.json'), 'utf8').then(JSON.parse).catch(() => ({}));
   const kind = (req.body && req.body.kind) || meta.kind || 'python';
   if (kind === 'node') {
-    spawnJob(req, res, 'npm', ['install', '--no-audit', '--no-fund'], { cwd: dir, env: { ...process.env, NPM_CONFIG_CACHE: path.join(dir, '.npm') } });
+    const cmd = 'if [ -f package.json ]; then npm install --no-audit --no-fund; else echo "no package.json - nothing to install"; fi';
+    spawnJob(req, res, 'bash', ['-lc', cmd], { cwd: dir, env: { ...process.env, NPM_CONFIG_CACHE: path.join(dir, '.npm') } });
   } else {
     const cmd = 'test -d .venv || python3 -m venv .venv; ' +
       '.venv/bin/pip install --quiet --upgrade pip; ' +
